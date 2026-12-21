@@ -1387,6 +1387,7 @@ DASHBOARD_HTML = """\
   #dashboard-error { display: none; color: #b00; margin: 8px 0; font-weight: 600; }
   .summary { margin: 12px 0; font-size: 16px; }
   .summary span { font-weight: 700; }
+  .hidden { display: none; }
   select { margin-left: 8px; padding: 4px 8px; font-size: 14px; }
   .exposures { margin-top: 12px; border: 1px solid #ccc; }
   .row { display: flex; gap: 16px; padding: 6px 10px; border-bottom: 1px solid #eee;
@@ -1400,21 +1401,21 @@ DASHBOARD_HTML = """\
   <button data-testid="dashboard-refresh">Refresh</button>
 </div>
 <div data-testid="dashboard-error"></div>
-<div class="summary">
+<div class="summary hidden">
   <div>day: <span data-testid="summary-day">0</span></div>
   <div>open exposures: <span data-testid="summary-open-exposures">0</span></div>
   <div>overdue: <span data-testid="summary-overdue">0</span></div>
   <div>exploited open: <span data-testid="summary-exploited-open">0</span></div>
   <div>risk: <span data-testid="summary-risk">0</span></div>
 </div>
-<select data-testid="exposures-ecosystem">
+<select data-testid="exposures-ecosystem" class="hidden">
   <option value="">Every ecosystem</option>
   <option value="plain">plain</option>
   <option value="wren">wren</option>
   <option value="heron">heron</option>
   <option value="crane">crane</option>
 </select>
-<div data-testid="exposures" class="exposures"></div>
+<div data-testid="exposures" class="exposures hidden"></div>
 <script>
 (function () {
   var tokenInput = document.querySelector('[data-testid="dashboard-token"]');
@@ -1427,12 +1428,16 @@ DASHBOARD_HTML = """\
   });
   var ecoSelect = document.querySelector('[data-testid="exposures-ecosystem"]');
   var exposuresDiv = document.querySelector('[data-testid="exposures"]');
+  var summaryDiv = document.querySelector('.summary');
 
   function hideFleet() {
     Object.values(summaryEls).forEach(function (el) { el.textContent = ""; });
     exposuresDiv.innerHTML = "";
     errorDiv.style.display = "none";
     errorDiv.textContent = "";
+    summaryDiv.classList.add("hidden");
+    exposuresDiv.classList.add("hidden");
+    ecoSelect.classList.add("hidden");
   }
   function showError(msg) {
     hideFleet();
@@ -1477,6 +1482,9 @@ DASHBOARD_HTML = """\
       });
       exposuresDiv.appendChild(row);
     });
+    summaryDiv.classList.remove("hidden");
+    exposuresDiv.classList.remove("hidden");
+    ecoSelect.classList.remove("hidden");
   }
   function openFleet() {
     var token = tokenInput.value.trim();
