@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+state.json
+state.json.tmp
+.env
+.venv/
+runs/
