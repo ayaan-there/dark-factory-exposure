@@ -1,0 +1,15 @@
+{
+  "workspace": "D:/PROJECTS/templates/DarkFactoryHackathon/band-work/submission",
+  "sessions": 30,
+  "models": {
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": {
+      "input": 8912850,
+      "cache_write": 0,
+      "cache_read": 278180416,
+      "output": 1454546,
+      "first": "2026-12-21T21:41:38.610Z",
+      "last": "2026-12-22T08:13:47.807Z",
+      "sessions": 30
+    }
+  }
+}
