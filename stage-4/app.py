@@ -2150,6 +2150,7 @@ class Handler(BaseHTTPRequestHandler):
         the list (spec stage 4).
         """
         dow = day % 7
+        closing_cache = {}
         candidates = []
         for key, exposure in STATE["exposures"].items():
             deployment_id = exposure["deployment_id"]
@@ -2170,7 +2171,11 @@ class Handler(BaseHTTPRequestHandler):
             if running is None:
                 continue
             advisory = STATE["advisories"][advisory_id]
-            closing = closing_versions(pkey, running, advisory["ranges"])
+            cache_key = (pkey, running, advisory_id)
+            closing = closing_cache.get(cache_key)
+            if closing is None:
+                closing = closing_versions(pkey, running, advisory["ranges"])
+                closing_cache[cache_key] = closing
             if not closing:
                 continue
             weight = weight_on(
