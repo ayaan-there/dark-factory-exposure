@@ -721,6 +721,8 @@ class Handler(BaseHTTPRequestHandler):
             if (method == "POST" and len(segments) == 3
                     and segments[0] == "advisories" and segments[2] == "exploited"):
                 return self.do_exploited(caller_id, caller, segments[1])
+            if method == "POST" and segments == ["yanks"]:
+                return self.do_yanks(caller_id, caller)
             if method == "GET" and len(segments) == 2 and segments[0] == "advisories":
                 return self.do_get_advisory(caller_id, caller, segments[1])
             if (method == "POST" and len(segments) == 3
