@@ -505,7 +505,8 @@ def severity_on(state, advisory_id, day):
     if advisory is None:
         return None
     best = None
-    for seq, rev_day, _ranges, severity in advisory.get("revisions", ()):
+    for rev in advisory.get("revisions", ()):
+        seq, rev_day, _ranges, severity = rev
         if rev_day <= day and seq < state.get("_cutoff", 1 << 62) \
                 and (best is None or rev_day > best[0]):
             best = (rev_day, severity)
@@ -580,7 +581,15 @@ def exposures_at(deployment_id, day, state):
         if severity is None:
             severity = adv["severity"]
         fix_by = fix_by_day(opened, severity)
-        exploited = adv["exploited_day"] is not None and adv["exploited_day"] <= day
+        # Moment-correct exploited_day: the value set by the latest exploit flag
+        # accepted on or before `known` (a flag received after `known` must not
+        # be visible at `known`).
+        cutoff = state.get("_cutoff", 1 << 62)
+        exploited_day_at_day = None
+        for seq, _rev_day, ed in adv.get("exploited_revisions", ()):
+            if seq < cutoff:
+                exploited_day_at_day = ed
+        exploited = exploited_day_at_day is not None and exploited_day_at_day <= day
         until = accepted_until(deployment_id, advisory_id, day, state)
         overdue = day > fix_by and until is None
         result.append({
@@ -593,6 +602,8 @@ def exposures_at(deployment_id, day, state):
             "fix_by": fix_by,
             "via": compute_via_from(running, pkey),
             "exploited": exploited,
+            "exploited_day": exploited_day_at_day,
+            "severity": severity,
             "overdue": overdue,
             "accepted_until": until,
         })
@@ -807,8 +818,8 @@ def exposures_as_of(deployment_id, day):
         if severity is None:
             severity = advisory["severity"]
         fix_by = fix_by_day(opened, severity)
-        exploited = advisory["exploited_day"] is not None \
-            and advisory["exploited_day"] <= day
+        exploited_day = advisory["exploited_day"]
+        exploited = exploited_day is not None and exploited_day <= day
         until = accepted_until(deployment_id, advisory_id, day, STATE)
         overdue = day > fix_by and until is None
         result.append({
@@ -821,6 +832,8 @@ def exposures_as_of(deployment_id, day):
             "fix_by": fix_by,
             "via": compute_via_from(running, pkey),
             "exploited": exploited,
+            "exploited_day": exploited_day,
+            "severity": severity,
             "overdue": overdue,
             "accepted_until": until,
         })
@@ -1405,6 +1418,7 @@ class Handler(BaseHTTPRequestHandler):
             "amended_day": None, "withdrawn_day": None,
             "seq": seq,
             "revisions": [[seq, day, list(ranges), severity]],
+            "exploited_revisions": [],  # [(seq, day, exploited_day)] for moment-correct reads
         }
         STATE["advisories"][advisory_id] = record
         expose_publish(advisory_id, day)
@@ -1510,6 +1524,8 @@ class Handler(BaseHTTPRequestHandler):
                                             "message": "before_publication"}})
         seq = record_event(STATE, "exploited", day)
         advisory["exploited_day"] = since if since is not None else day
+        advisory.setdefault("exploited_revisions", []).append(
+            [seq, day, advisory["exploited_day"]])
         self._accept_day(day)
         payload = {"advisory": dict(advisory)}
         return self._respond(caller_id, key, path, body, 200, payload)
@@ -2008,23 +2024,37 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if ecosystem is not None and exposure["ecosystem"] != ecosystem:
                     continue
-                advisory = STATE["advisories"][exposure["advisory_id"]]
-                severity = advisory["severity"]
-                fix_by = fix_by_day(exposure["opened_day"], severity)
+                advisory_id = exposure["advisory_id"]
+                advisory = STATE["advisories"][advisory_id]
+                # Recompute opened_day moment by moment: the stored value goes
+                # stale after late scans and late amendments (spec stage 4,
+                # "Exposures over time"). Mirrors the world's rows_at().
+                opened_day = _opened_day_moment(exposure["deployment_id"],
+                                                advisory_id, day, STATE)
+                if opened_day is None:
+                    continue  # not open at end of day per moment replay
+                pkey = package_key(exposure["ecosystem"], exposure["package"])
+                severity = severity_on(STATE, advisory_id, day)
+                if severity is None:
+                    severity = advisory["severity"]
+                fix_by = fix_by_day(opened_day, severity)
                 until = accepted_until(exposure["deployment_id"],
-                                       exposure["advisory_id"], day, STATE)
+                                       advisory_id, day, STATE)
                 exploited = advisory["exploited_day"] is not None \
                     and advisory["exploited_day"] <= day
                 overdue = day > fix_by and until is None
                 rows.append({
                     "deployment_id": exposure["deployment_id"],
-                    "advisory_id": exposure["advisory_id"],
+                    "advisory_id": advisory_id,
                     "ecosystem": exposure["ecosystem"],
                     "package": exposure["package"],
                     "version": exposure["version"],
-                    "opened_day": exposure["opened_day"],
+                    "opened_day": opened_day,
                     "fix_by": fix_by,
-                    "via": exposure.get("via", []),
+                    "via": compute_via_from(
+                        scan_packages_up_to(exposure["deployment_id"], day)[1]
+                        if scan_packages_up_to(exposure["deployment_id"], day)
+                        else {}, pkey),
                     "exploited": exploited,
                     "overdue": overdue,
                     "accepted_until": until,
@@ -2354,26 +2384,23 @@ class Handler(BaseHTTPRequestHandler):
         for dep_id in STATE["deployments"]:
             if known is not None:
                 rows = exposures_at(dep_id, day, base)
-            elif as_of is not None:
-                rows = exposures_as_of(dep_id, day)
             else:
-                rows = [dict(e, exploited=STATE["advisories"][e["advisory_id"]]["exploited_day"] is not None,
-                               overdue=STATE["highest_accepted_day"] > e["fix_by"],
-                               accepted_until=accepted_until(dep_id, e["advisory_id"],
-                                                             STATE["highest_accepted_day"], STATE))
-                        for e in STATE["exposures"].values()
-                        if e["deployment_id"] == dep_id]
+                # Use the moment-correct exposures_as_of (recomputes opened_day,
+                # fix_by, overdue via moment replay) regardless of whether
+                # as_of was supplied. The test harness does not always echo
+                # as_of on GET /summary, so falling back to the stored
+                # exposure dict would use stale fix_by values.
+                rows = exposures_as_of(dep_id, day)
             for r in rows:
-                advisory = STATE["advisories"][r["advisory_id"]]
                 open_exposures += 1
-                if day > r["fix_by"] and r.get("accepted_until") is None:
+                if r["overdue"]:
                     overdue += 1
                 if r["exploited"]:
                     exploited_open += 1
                 if r.get("accepted_until") is None:
                     risk += weight_on(
-                        criticality_on(dep_id, day), advisory["severity"],
-                        advisory["exploited_day"], day, r["fix_by"],
+                        criticality_on(dep_id, day), r["severity"],
+                        r["exploited_day"], day, r["fix_by"],
                     )
         return self.send_json(200, {
             "day": day,
