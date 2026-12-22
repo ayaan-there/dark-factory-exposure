@@ -155,6 +155,29 @@ def _plain(text):
 
 _ORDERS = {"plain": _plain, "wren": _wren, "heron": _heron, "crane": _crane}
 
+# Caches for version ordering and requirement lookups. Invalidated on reset
+# and import so stale data is never served after state changes.
+_order_cache: dict = {}
+_release_requires_cache: dict = {}
+
+
+def clear_caches():
+    """Invalidate all version/requirement caches when state is reset or imported."""
+    _order_cache.clear()
+    _release_requires_cache.clear()
+
+
+def order_cached(ecosystem, text):
+    """Cached version of `order` — plan computation calls it with the same
+    (ecosystem, version) pairs over and over."""
+    key = (ecosystem, text)
+    cached = _order_cache.get(key)
+    if cached is not None:
+        return cached
+    result = order(ecosystem, text)  # raises ValueError for invalid input
+    _order_cache[key] = result
+    return result
+
 
 def order(ecosystem, text):
     """What a version of `ecosystem` sorts by (spec stage 2, Versions). Raises
@@ -167,14 +190,14 @@ def order(ecosystem, text):
 
 def same(ecosystem, a, b):
     """Whether `a` and `b` are the same version, however written."""
-    return order(ecosystem, a) == order(ecosystem, b)
+    return order_cached(ecosystem, a) == order_cached(ecosystem, b)
 
 
 def inside(ecosystem, v, r):
     """Whether version `v` lies inside range `r`, in `ecosystem`'s order."""
-    at = order(ecosystem, v)
-    return (r.get("introduced") is None or at >= order(ecosystem, r["introduced"])) \
-        and (r.get("fixed") is None or at < order(ecosystem, r["fixed"]))
+    at = order_cached(ecosystem, v)
+    return (r.get("introduced") is None or at >= order_cached(ecosystem, r["introduced"])) \
+        and (r.get("fixed") is None or at < order_cached(ecosystem, r["fixed"]))
 
 
 def parse_version_in(ecosystem, text):
@@ -182,7 +205,7 @@ def parse_version_in(ecosystem, text):
     if not valid_ecosystem(ecosystem):
         raise ValidationError("validation_failed", "not an ecosystem")
     try:
-        order(ecosystem, text)
+        order_cached(ecosystem, text)
     except ValueError:
         raise ValidationError("validation_failed", "not a version")
     return text
@@ -197,10 +220,17 @@ def release_versions(package_key):
 
 def release_requires(package_key, version_text):
     """The `requires` list of the release (package_key, version_text), or []."""
+    cache_key = (package_key, version_text)
+    cached = _release_requires_cache.get(cache_key)
+    if cached is not None:
+        return cached
     ecosystem = package_key.split("/", 1)[0]
     for rel in STATE["releases"].get(package_key, ()):
         if same(ecosystem, rel["version"], version_text):
-            return list(rel.get("requires", []))
+            result = list(rel.get("requires", []))
+            _release_requires_cache[cache_key] = result
+            return result
+    _release_requires_cache[cache_key] = []
     return []
 
 
@@ -208,10 +238,10 @@ def closing_versions(package_key, running_version_text, ranges):
     """Released, not-yanked versions newer than running and outside every
     range, oldest first. These close an exposure covering `running_version_text`."""
     ecosystem = package_key.split("/", 1)[0]
-    running = order(ecosystem, running_version_text)
+    running = order_cached(ecosystem, running_version_text)
     out = []
     for version_text in release_versions(package_key):
-        vt = order(ecosystem, version_text)
+        vt = order_cached(ecosystem, version_text)
         if vt <= running:
             continue
         if any(inside(ecosystem, version_text, r) for r in ranges):
@@ -220,7 +250,7 @@ def closing_versions(package_key, running_version_text, ranges):
                for y in STATE["yanked"].get(package_key, ())):
             continue
         out.append(version_text)
-    out.sort(key=lambda v: order(ecosystem, v))
+    out.sort(key=lambda v: order_cached(ecosystem, v))
     return out
 
 
@@ -762,7 +792,7 @@ def slot_cost(upgrades):
             cost += 1
         else:
             grouped.add((u["ecosystem"], u["package"],
-                         order(u["ecosystem"], u["version"])))
+                         order_cached(u["ecosystem"], u["version"])))
     return cost + len(grouped)
 
 
@@ -1128,6 +1158,7 @@ class Handler(BaseHTTPRequestHandler):
             }
         global STATE
         STATE = state
+        clear_caches()
         save_state_locked()
         return self.send_json(204, None)
 
@@ -1146,6 +1177,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(422, "validation_failed")
         global STATE
         STATE = normalize_import(body)
+        clear_caches()
         highest = body.get("highest_accepted_day", 0)
         STATE["highest_accepted_day"] = highest
         STATE["import_highest_day"] = highest
@@ -2177,7 +2209,7 @@ class Handler(BaseHTTPRequestHandler):
                     cost += 1
                 else:
                     grouped.add((u["ecosystem"], u["package"],
-                                 order(u["ecosystem"], u["version"])) )
+                                 order_cached(u["ecosystem"], u["version"])) )
             return cost + len(grouped)
 
         def plan_upgrades_for(deployment_id):
@@ -2267,11 +2299,11 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 qecosystem, _ = qkey.split("/", 1)
                 vers = [v for v in release_versions(qkey)
-                        if order(qecosystem, v) > order(qecosystem, running[qkey])
+                        if order_cached(qecosystem, v) > order_cached(qecosystem, running[qkey])
                         and not any(same(qecosystem, v, y)
                                     for y in STATE["yanked"].get(qkey, ()))]
                 if vers:
-                    vers.sort(key=lambda v: order(qecosystem, v))
+                    vers.sort(key=lambda v: order_cached(qecosystem, v))
                     choices[qkey] = vers
             if pkey not in choices:
                 return None
